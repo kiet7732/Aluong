@@ -1,17 +1,22 @@
+import React from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { Link, Stack } from 'expo-router';
-import { StyleSheet } from 'react-native';
-
-import { Text, View } from '@/components/Themed';
+import { useApp } from '../context/AppContext';
 
 export default function NotFoundScreen() {
+  const { theme } = useApp();
+
   return (
     <>
-      <Stack.Screen options={{ title: 'Oops!' }} />
-      <View style={styles.container}>
-        <Text style={styles.title}>This screen doesn't exist.</Text>
-
+      <Stack.Screen options={{ title: 'Không tìm thấy trang' }} />
+      <View style={[styles.container, { backgroundColor: theme.surface }]}>
+        <Text style={[styles.title, { color: theme.onSurface }]}>
+          Trang này không tồn tại.
+        </Text>
         <Link href="/" style={styles.link}>
-          <Text style={styles.linkText}>Go to home screen!</Text>
+          <Text style={[styles.linkText, { color: theme.primary }]}>
+            Quay về Trang chủ
+          </Text>
         </Link>
       </View>
     </>
@@ -26,15 +31,15 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   title: {
-    fontSize: 20,
-    fontWeight: 'bold',
+    fontSize: 18,
+    fontWeight: '700',
   },
   link: {
-    marginTop: 15,
-    paddingVertical: 15,
+    marginTop: 14,
+    paddingVertical: 10,
   },
   linkText: {
     fontSize: 14,
-    color: '#2e78b7',
+    fontWeight: '600',
   },
 });

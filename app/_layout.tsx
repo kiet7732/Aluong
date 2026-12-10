@@ -1,56 +1,78 @@
-import { useFonts } from 'expo-font';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import React, { useEffect } from 'react';
+import { StatusBar } from 'expo-status-bar';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
-import 'react-native-reanimated';
+import * as WebBrowser from 'expo-web-browser';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AiCreateSheet } from '../components/AiCreateSheet';
+import { AppNotification } from '../components/AppNotification';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { JobDetailSheet } from '../components/JobDetailSheet';
+import { LoadingOverlay } from '../components/LoadingOverlay';
+import { SettingsModal } from '../components/SettingsModal';
+import { AppProvider, useApp } from '../context/AppContext';
+import { NotificationProvider } from '../context/NotificationContext';
 
-import { useColorScheme } from '@/components/useColorScheme';
+// Complete any pending native OAuth redirect session immediately on root mount
+WebBrowser.maybeCompleteAuthSession();
 
-export {
-  // Catch any errors thrown by the Layout component.
-  ErrorBoundary,
-} from 'expo-router';
+// Keep the native splash screen visible until SQLite, Theme, and Auth finish initializing
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
-export const unstable_settings = {
-  // Ensure that reloading on `/modal` keeps a back button present.
-  anchor: '(tabs)',
-};
+function AppShell() {
+  const { theme, isLoading, isAuthReady, user, authMode, isDemoMode } = useApp();
+  const segments = useSegments();
+  const router = useRouter();
 
-// Prevent the splash screen from auto-hiding before asset loading is complete.
-SplashScreen.preventAutoHideAsync();
-
-export default function RootLayout() {
-  const [loaded, error] = useFonts({
-    SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
-  });
-
-  // Expo Router uses Error Boundaries to catch errors in the navigation tree.
-  useEffect(() => {
-    if (error) throw error;
-  }, [error]);
+  const isBooting = isLoading || !isAuthReady;
 
   useEffect(() => {
-    if (loaded) {
-      SplashScreen.hideAsync();
+    if (!isBooting) {
+      void SplashScreen.hideAsync().catch(() => {});
     }
-  }, [loaded]);
+  }, [isBooting]);
 
-  if (!loaded) {
-    return null;
-  }
+  // Zero-flicker session gate: remembers Gmail session & LOCAL mode, NEVER persists Demo Mode
+  useEffect(() => {
+    if (isBooting) return;
 
-  return <RootLayoutNav />;
-}
+    const onLoginRoute = segments[0] === 'login';
+    const hasAccess = Boolean(user) || authMode === 'LOCAL' || isDemoMode;
 
-function RootLayoutNav() {
-  const colorScheme = useColorScheme();
+    if (!hasAccess && !onLoginRoute) {
+      router.replace('/login');
+    } else if (hasAccess && onLoginRoute) {
+      router.replace('/(tabs)');
+    }
+  }, [isBooting, user, authMode, isDemoMode, segments, router]);
 
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <Stack>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+    <>
+      <StatusBar style={theme.isDark ? 'light' : 'dark'} />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="login" />
+        <Stack.Screen name="jobs-list" />
       </Stack>
-    </ThemeProvider>
+      <AiCreateSheet />
+      <JobDetailSheet />
+      <SettingsModal />
+      <LoadingOverlay visible={isBooting} message="Đang tải dữ liệu..." />
+      <AppNotification />
+    </>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <NotificationProvider>
+          <AppProvider>
+            <AppShell />
+          </AppProvider>
+        </NotificationProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }
