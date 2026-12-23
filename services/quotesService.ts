@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDocFromServer, setDoc } from 'firebase/firestore';
 import {
   MOTIVATIONAL_QUOTES,
   MotivationalQuote,
@@ -130,7 +130,8 @@ export async function syncMotivationalQuotesWithFirestore(): Promise<void> {
 
   try {
     const quotesRef = doc(db, 'app_content', 'motivational_quotes');
-    const snap = await getDoc(quotesRef);
+    const snap = await getDocFromServer(quotesRef);
+    if (snap.metadata.fromCache) return;
 
     if (snap.exists()) {
       const data = snap.data() as { quotes?: unknown };
