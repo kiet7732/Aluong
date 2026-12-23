@@ -2,8 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
+  getDocFromServer,
+  getDocsFromServer,
   setDoc,
 } from 'firebase/firestore';
 import { ThemeId } from '../constants/themes';
@@ -269,10 +269,13 @@ export async function syncPreferencesWithCloud(
   const localUpdatedAt = await getPrefsUpdatedAt();
   const prefRef = doc(db, 'users', session.uid, 'settings', 'preferences');
   const prefSnap = await withTimeout(
-    getDoc(prefRef),
+    getDocFromServer(prefRef),
     15_000,
     'FIRESTORE_PREFS_READ_TIMEOUT'
   );
+  if (prefSnap.metadata.fromCache) {
+    return undefined;
+  }
 
   if (prefSnap.exists()) {
     const remoteDoc = prefSnap.data() as Partial<EncryptedCloudPrefsDoc>;
@@ -381,8 +384,12 @@ export async function syncAllWithCloud(
 
   const [localJobs, snapshot] = await Promise.all([
     getAllJobsIncludingDeleted(session.uid),
-    withTimeout(getDocs(jobsCol), 25_000, 'FIRESTORE_READ_TIMEOUT'),
+    withTimeout(getDocsFromServer(jobsCol), 25_000, 'FIRESTORE_READ_TIMEOUT'),
   ]);
+  // Critical offline safety guard: NEVER reconcile or delete local SQLite rows against a cache-only snapshot
+  if (snapshot.metadata.fromCache) {
+    throw new Error('FIRESTORE_OFFLINE_CACHE_ONLY');
+  }
   const localMap = new Map<string, Job>(localJobs.map((j) => [j.id, j]));
 
   const cloudMap = new Map<string, Job>();
