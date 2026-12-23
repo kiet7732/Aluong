@@ -96,14 +96,26 @@ export function getFirebaseAuth(): Auth | null {
       void setPersistence(cachedAuth, browserLocalPersistence).catch(() => {});
     } else {
       try {
-        const authModule = require('firebase/auth') as {
+        type AuthPersistenceModule = {
           getReactNativePersistence?: (
             storage: typeof AsyncStorage
           ) => Persistence;
         };
-        if (typeof authModule.getReactNativePersistence === 'function') {
+        const firebaseAuthMod = require('firebase/auth') as AuthPersistenceModule;
+        let getRnPersistence = firebaseAuthMod.getReactNativePersistence;
+        if (typeof getRnPersistence !== 'function') {
+          try {
+            // Direct @firebase/auth lookup ensures RN AsyncStorage persistence even when firebase/auth wrapper omits it
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const internalAuthMod = require('@firebase/auth') as AuthPersistenceModule;
+            getRnPersistence = internalAuthMod.getReactNativePersistence;
+          } catch {
+            // ignore
+          }
+        }
+        if (typeof getRnPersistence === 'function') {
           cachedAuth = initializeAuth(app, {
-            persistence: authModule.getReactNativePersistence(AsyncStorage),
+            persistence: getRnPersistence(AsyncStorage),
           });
         } else {
           cachedAuth = getAuth(app);

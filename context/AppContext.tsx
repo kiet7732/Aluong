@@ -48,6 +48,7 @@ import {
 import {
   AuthUserSummary,
   getAuthenticatedCloudSession,
+  isAuthCancelledError,
   isFirebaseConfigured,
   setCloudLocalModeFlag,
   signInWithGoogle,
@@ -74,6 +75,7 @@ import {
 import {
   checkForOtaUpdate,
   downloadAndApplyOtaUpdate,
+  OtaUpdateInfo,
 } from '../services/updates';
 import { Job, ParsedJobPreview } from '../types/job';
 import { getTodayIso } from '../utils/formatters';
@@ -140,6 +142,7 @@ interface AppContextValue {
   sessionQuote: MotivationalQuote;
   // OTA Updates (EAS Update)
   hasUpdateAvailable: boolean;
+  availableUpdateInfo: OtaUpdateInfo | null;
   isUpdatingApp: boolean;
   applyAppUpdate: () => Promise<void>;
 }
@@ -168,7 +171,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [monthlyGoal, setMonthlyGoalState] = useState<number>(DEFAULT_MONTHLY_GOAL);
   const [todayIso, setTodayIso] = useState<string>(() => getTodayIso());
-  const [hasUpdateAvailable, setHasUpdateAvailable] = useState(false);
+  const [availableUpdateInfo, setAvailableUpdateInfo] =
+    useState<OtaUpdateInfo | null>(null);
+  const hasUpdateAvailable = Boolean(availableUpdateInfo);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const isUpdatingAppRef = useRef(false);
   const lastUpdateCheckAtRef = useRef(0);
@@ -180,9 +185,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const now = Date.now();
       if (!force && now - lastUpdateCheckAtRef.current < 5 * 60_000) return;
       lastUpdateCheckAtRef.current = now;
-      void checkForOtaUpdate().then((available) => {
-        if (mounted && available) {
-          setHasUpdateAvailable(true);
+      void checkForOtaUpdate().then((info) => {
+        if (mounted && info) {
+          setAvailableUpdateInfo(info);
         }
       });
     };
@@ -208,7 +213,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const status = await downloadAndApplyOtaUpdate();
       if (status === 'no-update') {
-        setHasUpdateAvailable(false);
+        setAvailableUpdateInfo(null);
         showNotification({
           type: 'info',
           title: 'Bạn đang dùng bản mới nhất',
@@ -287,7 +292,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isSyncingRef = useRef(false);
   const lastSyncCompletedAtRef = useRef(0);
   const guestPromptedUidRef = useRef<string | null>(null);
-  const firebaseAuthResolvedRef = useRef(false);
   const isSigningOutRef = useRef(false);
 
   const refreshJobs = useCallback(async (overrideOwnerUid?: string) => {
@@ -457,17 +461,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const existing = await getAllJobs(initialOwnerUid);
         if (mounted) {
           setJobs(existing);
+          authModeRef.current = savedAuthMode;
           setAuthModeState(savedAuthMode);
           if (savedAuthMode === 'LOCAL') {
             // Local mode never needs to wait for Firebase Auth network initialization
             setIsFirebaseAuthChecked(true);
-          } else if (
-            savedAuthMode === 'CLOUD' &&
-            offlineCloudUser &&
-            !firebaseAuthResolvedRef.current
-          ) {
-            // Enter immediately using cached offline session; Firebase Auth will verify & sync in background
+          } else if (savedAuthMode === 'CLOUD' && offlineCloudUser) {
+            // Always allow offline access to previously synced server data in SQLite,
+            // even if Firebase Auth emitted `null` while offline.
             if (!userRef.current) {
+              userRef.current = offlineCloudUser;
               setUser(offlineCloudUser);
               setSyncState('offline');
             }
@@ -529,7 +532,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const unsubscribe = subscribeAuthState((authUser) => {
       clearTimeout(authBootTimeout);
-      firebaseAuthResolvedRef.current = true;
       // Ignore stale pre-signout emissions if user already tapped Sign Out while offline
       if (isSigningOutRef.current) {
         if (!authUser) {
@@ -537,10 +539,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-      setUser(authUser);
-      setCloudLocalModeFlag(!authUser);
       setIsFirebaseAuthChecked(true);
       if (authUser && authUser.uid && authUser.email) {
+        userRef.current = authUser;
+        authModeRef.current = 'CLOUD';
+        setUser(authUser);
+        setCloudLocalModeFlag(false);
         setAuthModeState('CLOUD');
         void setAuthMode('CLOUD');
         void saveCachedAuthUser(authUser);
@@ -595,13 +599,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           void syncMotivationalQuotesWithFirestore();
         })();
       } else {
-        setSyncState('idle');
+        setCloudLocalModeFlag(true);
         if (authModeRef.current === 'CLOUD') {
-          // Session expired/revoked: clear preloaded cloud jobs & cached session from RAM/storage
-          void saveCachedAuthUser(null);
-          setJobs([]);
-          setAuthModeState(null);
-          void setAuthMode(null);
+          // NEVER kick the user out or wipe cached SQLite server data when offline / auth hasn't refreshed.
+          // Stay in offline read/write mode until explicit Sign Out or online re-sync.
+          setSyncState('offline');
+        } else {
+          setUser(null);
+          setSyncState('idle');
         }
       }
     });
@@ -654,6 +659,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [user, runCloudSync]);
 
   const setThemeId = useCallback((id: ThemeId) => {
+    themeIdRef.current = id;
     setThemeIdState(id);
     void saveThemeId(id);
     if (isDemoModeRef.current) return;
@@ -678,6 +684,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setAmbientEffectsEnabled = useCallback((enabled: boolean) => {
+    ambientEffectsEnabledRef.current = enabled;
     setAmbientEffectsEnabledState(enabled);
     if (isDemoModeRef.current) return;
     const now = Date.now();
@@ -697,6 +704,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setReminderEnabled = useCallback((enabled: boolean) => {
+    reminderEnabledRef.current = enabled;
     setReminderEnabledState(enabled);
     if (isDemoModeRef.current) return;
     const now = Date.now();
@@ -717,6 +725,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setMonthlyGoal = useCallback((goal: number) => {
     const safe = Math.max(100_000, Math.round(goal));
+    monthlyGoalRef.current = safe;
     setMonthlyGoalState(safe);
     if (isDemoModeRef.current) return;
     const now = Date.now();
@@ -911,6 +920,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     await refreshJobs(activeOwnerUid);
     if (userRef.current?.uid && updatedList.length > 0) {
+      const verifiedSession = getAuthenticatedCloudSession();
+      if (!verifiedSession || verifiedSession.uid !== activeOwnerUid) {
+        setSyncState('offline');
+        return;
+      }
       setSyncState('syncing');
       void (async () => {
         const CONCURRENCY = 5;
@@ -961,8 +975,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (isDemoModeRef.current) return;
     const activeUid = userRef.current?.uid;
     if (!activeUid) return;
+    const verifiedSession = getAuthenticatedCloudSession();
+    if (!verifiedSession || verifiedSession.uid !== activeUid) {
+      setSyncState('offline');
+      showConfirm({
+        title: 'Phiên Google đang ngoại tuyến',
+        message:
+          'Không thể đồng bộ do chưa có mạng hoặc phiên Google cần xác thực lại. Bạn muốn đăng nhập lại Google để đồng bộ ngay không? (Mọi dữ liệu trên máy được giữ nguyên.)',
+        confirmText: 'Đăng nhập & Đồng bộ',
+        cancelText: 'Để sau',
+        onConfirm: async () => {
+          try {
+            const signedIn = await signInWithGoogle();
+            await saveCachedAuthUser(signedIn);
+            await setLastSyncedUid(signedIn.uid);
+            userRef.current = signedIn;
+            authModeRef.current = 'CLOUD';
+            setUser(signedIn);
+            setAuthModeState('CLOUD');
+            await setAuthMode('CLOUD');
+            await runCloudSync(
+              signedIn.uid,
+              themeIdRef.current,
+              reminderEnabledRef.current
+            );
+          } catch (err) {
+            if (isAuthCancelledError(err)) return;
+            showNotification({
+              type: 'error',
+              title: 'Chưa thể xác thực Google',
+              message:
+                err instanceof Error
+                  ? err.message
+                  : 'Vui lòng kiểm tra kết nối mạng và thử lại.',
+            });
+          }
+        },
+      });
+      return;
+    }
     await runCloudSync(activeUid, themeId, reminderEnabled);
-  }, [runCloudSync, themeId, reminderEnabled]);
+  }, [runCloudSync, themeId, reminderEnabled, showConfirm, showNotification]);
 
   const getPendingSyncCount = useCallback(async () => {
     const activeUid = userRef.current?.uid;
@@ -971,6 +1024,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const enterLocalMode = useCallback(async () => {
+    isDemoModeRef.current = false;
+    authModeRef.current = 'LOCAL';
     setIsDemoMode(false);
     setDemoJobs([]);
     setAuthModeState('LOCAL');
@@ -980,6 +1035,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const enterDemoMode = useCallback(() => {
     // Strictly ephemeral in-memory session: NEVER calls setAuthMode or writes to storage
+    isDemoModeRef.current = true;
     setSelectedJobId(null);
     setDemoJobs(buildDemoJobs());
     setIsDemoMode(true);
@@ -987,6 +1043,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const exitDemoMode = useCallback(() => {
+    isDemoModeRef.current = false;
     setIsDemoMode(false);
     setDemoJobs([]);
     setSelectedJobId(null);
@@ -997,6 +1054,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     isSigningOutRef.current = false;
     const signedIn = await signInWithGoogle();
     await saveCachedAuthUser(signedIn);
+    await setLastSyncedUid(signedIn.uid);
+    userRef.current = signedIn;
+    authModeRef.current = 'CLOUD';
+    isDemoModeRef.current = false;
     setIsDemoMode(false);
     setDemoJobs([]);
     setAuthModeState('CLOUD');
@@ -1006,6 +1067,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signOutAccount = useCallback(
     async (options?: { syncBeforeSignOut?: boolean }) => {
       if (isDemoModeRef.current) {
+        isDemoModeRef.current = false;
         setIsDemoMode(false);
         setDemoJobs([]);
         setSelectedJobId(null);
@@ -1037,6 +1099,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Reset all in-memory state cleanly to LOCAL_GUEST / empty
       guestPromptedUidRef.current = null;
       lastSyncCompletedAtRef.current = 0;
+      userRef.current = null;
+      authModeRef.current = null;
       setUser(null);
       setJobs([]);
       setAuthModeState(null);
@@ -1177,6 +1241,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       todayIso,
       sessionQuote,
       hasUpdateAvailable,
+      availableUpdateInfo,
       isUpdatingApp,
       applyAppUpdate,
     }),
@@ -1230,6 +1295,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       todayIso,
       sessionQuote,
       hasUpdateAvailable,
+      availableUpdateInfo,
       isUpdatingApp,
       applyAppUpdate,
     ]
