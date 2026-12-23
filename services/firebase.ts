@@ -168,14 +168,25 @@ function mapUser(user: User | null): AuthUserSummary | null {
 export function subscribeAuthState(
   callback: (user: AuthUserSummary | null) => void
 ): () => void {
-  const auth = getFirebaseAuth();
-  if (!auth) {
+  try {
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      callback(null);
+      return () => {};
+    }
+    return onAuthStateChanged(
+      auth,
+      (firebaseUser) => {
+        callback(mapUser(firebaseUser));
+      },
+      () => {
+        callback(null);
+      }
+    );
+  } catch {
     callback(null);
     return () => {};
   }
-  return onAuthStateChanged(auth, (firebaseUser) => {
-    callback(mapUser(firebaseUser));
-  });
 }
 
 export class GoogleAuthCancelledError extends Error {
@@ -329,5 +340,18 @@ export async function signOutUser(): Promise<void> {
   }
   const auth = getFirebaseAuth();
   if (!auth) return;
-  await signOut(auth);
+  // Guard with a short timeout so offline sign-out never hangs behind Firebase's init queue
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      signOut(auth),
+      new Promise<void>((resolve) => {
+        timerId = setTimeout(resolve, 2000);
+      }),
+    ]);
+  } catch {
+    // Ignore offline sign-out errors
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
 }

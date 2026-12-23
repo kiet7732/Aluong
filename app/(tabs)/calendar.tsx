@@ -18,6 +18,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { JobHorizontalCard } from '../../components/JobHorizontalCard';
 import { EmptyState } from '../../components/ui';
+import { UpdateHeaderButton } from '../../components/UpdateHeaderButton';
 import { useApp } from '../../context/AppContext';
 import {
   formatShortDate,
@@ -216,7 +217,7 @@ export default function CalendarScreen() {
             <Text
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.85}
+              minimumFontScale={0.75}
               style={[styles.monthTitle, { color: theme.onSurface }]}
             >
               Tháng {viewMonth + 1}, {viewYear}
@@ -255,6 +256,7 @@ export default function CalendarScreen() {
                 Hôm nay
               </Text>
             </Pressable>
+            <UpdateHeaderButton size={34} />
             <Pressable
               onPress={openSettings}
               style={[
@@ -759,13 +761,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  monthNavLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 8,
   },
+  monthNavLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   monthTitle: {
+    flexShrink: 1,
     fontSize: 21,
     fontWeight: '700',
     letterSpacing: -0.3,
@@ -773,6 +779,7 @@ const styles = StyleSheet.create({
   arrowGroup: {
     flexDirection: 'row',
     gap: 4,
+    flexShrink: 0,
   },
   arrowBtn: {
     width: 30,
@@ -785,6 +792,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 0,
   },
   todayPill: {
     paddingHorizontal: 11,

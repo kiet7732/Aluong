@@ -19,6 +19,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { JobHorizontalCard } from '../../components/JobHorizontalCard';
 import { EmptyState, SectionHeader } from '../../components/ui';
+import { UpdateHeaderButton } from '../../components/UpdateHeaderButton';
 import { useApp } from '../../context/AppContext';
 import { formatVnd, formatVndCompact, getTodayIso } from '../../utils/formatters';
 
@@ -199,15 +200,18 @@ export default function StatsScreen() {
             </View>
           </View>
 
-          <Pressable
-            onPress={openSettings}
-            style={[
-              styles.settingsBtn,
-              { backgroundColor: theme.surfaceContainerLowest },
-            ]}
-          >
-            <Settings size={19} color={theme.onSurfaceVariant} />
-          </Pressable>
+          <View style={styles.headerActions}>
+            <UpdateHeaderButton size={40} />
+            <Pressable
+              onPress={openSettings}
+              style={[
+                styles.settingsBtn,
+                { backgroundColor: theme.surfaceContainerLowest },
+              ]}
+            >
+              <Settings size={19} color={theme.onSurfaceVariant} />
+            </Pressable>
+          </View>
         </View>
 
         {/* Hero Paid Summary Card */}
@@ -605,6 +609,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.4,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   settingsBtn: {
     width: 40,

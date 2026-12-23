@@ -24,6 +24,7 @@ import {
   discardGuestJobs,
   getAllJobs,
   getAuthMode,
+  getCachedAuthUser,
   getLastSyncedUid,
   getSavedMonthlyGoal,
   getSavedSalaryMasked,
@@ -33,6 +34,7 @@ import {
   LOCAL_GUEST_UID,
   purgeJobsForOwner,
   saveAmbientEffectsEnabled,
+  saveCachedAuthUser,
   saveMonthlyGoal,
   saveSalaryMasked,
   saveThemeId,
@@ -45,6 +47,7 @@ import {
 } from '../services/database';
 import {
   AuthUserSummary,
+  getAuthenticatedCloudSession,
   isFirebaseConfigured,
   setCloudLocalModeFlag,
   signInWithGoogle,
@@ -68,6 +71,10 @@ import {
   pushPreferencesToCloud,
   syncAllWithCloud,
 } from '../services/syncService';
+import {
+  checkForOtaUpdate,
+  downloadAndApplyOtaUpdate,
+} from '../services/updates';
 import { Job, ParsedJobPreview } from '../types/job';
 import { getTodayIso } from '../utils/formatters';
 import { useNotification } from './NotificationContext';
@@ -131,6 +138,10 @@ interface AppContextValue {
   setMonthlyGoal: (goal: number) => void;
   todayIso: string;
   sessionQuote: MotivationalQuote;
+  // OTA Updates (EAS Update)
+  hasUpdateAvailable: boolean;
+  isUpdatingApp: boolean;
+  applyAppUpdate: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -157,6 +168,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
   const [monthlyGoal, setMonthlyGoalState] = useState<number>(DEFAULT_MONTHLY_GOAL);
   const [todayIso, setTodayIso] = useState<string>(() => getTodayIso());
+  const [hasUpdateAvailable, setHasUpdateAvailable] = useState(false);
+  const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+  const isUpdatingAppRef = useRef(false);
+  const lastUpdateCheckAtRef = useRef(0);
+
+  // Background OTA update check: runs silently after mount & when returning to foreground (5m throttle)
+  useEffect(() => {
+    let mounted = true;
+    const runCheck = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastUpdateCheckAtRef.current < 5 * 60_000) return;
+      lastUpdateCheckAtRef.current = now;
+      void checkForOtaUpdate().then((available) => {
+        if (mounted && available) {
+          setHasUpdateAvailable(true);
+        }
+      });
+    };
+
+    const initialTimer = setTimeout(() => runCheck(true), 2500);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        runCheck(false);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      clearTimeout(initialTimer);
+      sub.remove();
+    };
+  }, []);
+
+  const applyAppUpdate = useCallback(async () => {
+    if (isUpdatingAppRef.current) return;
+    isUpdatingAppRef.current = true;
+    setIsUpdatingApp(true);
+    try {
+      const status = await downloadAndApplyOtaUpdate();
+      if (status === 'no-update') {
+        setHasUpdateAvailable(false);
+        showNotification({
+          type: 'info',
+          title: 'Bạn đang dùng bản mới nhất',
+          message: 'Không có bản cập nhật mới hơn vào lúc này.',
+        });
+      } else if (status === 'failed') {
+        showNotification({
+          type: 'error',
+          title: 'Chưa thể cập nhật',
+          message: 'Vui lòng kiểm tra kết nối mạng và thử lại sau.',
+        });
+      }
+    } finally {
+      isUpdatingAppRef.current = false;
+      setIsUpdatingApp(false);
+    }
+  }, [showNotification]);
 
   // Automatically roll over `todayIso` at midnight (00:00) or when returning to the app on a new day
   useEffect(() => {
@@ -218,6 +287,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isSyncingRef = useRef(false);
   const lastSyncCompletedAtRef = useRef(0);
   const guestPromptedUidRef = useRef<string | null>(null);
+  const firebaseAuthResolvedRef = useRef(false);
+  const isSigningOutRef = useRef(false);
 
   const refreshJobs = useCallback(async (overrideOwnerUid?: string) => {
     const ownerUid =
@@ -228,6 +299,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const runCloudSync = useCallback(
     async (uid: string, activeTheme: ThemeId, activeReminder: boolean) => {
+      // Never falsely report 'synced' when offline / Firebase Auth session not yet verified
+      const verifiedSession = getAuthenticatedCloudSession();
+      if (!verifiedSession || verifiedSession.uid !== uid) {
+        setSyncState('offline');
+        return;
+      }
       // Concurrency mutex: prevent overlapping bidirectional sync loops
       if (isSyncingRef.current) return;
       isSyncingRef.current = true;
@@ -329,6 +406,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           savedSalaryMasked,
           resolvedQuote,
           lastUid,
+          cachedAuthUser,
         ] = await Promise.all([
           getSavedThemeId(),
           getAuthMode(),
@@ -338,6 +416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           getSavedSalaryMasked(),
           loadSessionQuoteOnce(),
           getLastSyncedUid(),
+          getCachedAuthUser(),
         ]);
         if (mounted && savedGoal > 0) {
           setMonthlyGoalState(savedGoal);
@@ -357,14 +436,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ) {
           setThemeIdState(savedTheme);
         }
+        // Hydrate cached offline session immediately so Airplane Mode / dead networks never block startup
+        const offlineCloudUser: AuthUserSummary | null =
+          savedAuthMode === 'CLOUD'
+            ? cachedAuthUser ??
+              (lastUid
+                ? {
+                    uid: lastUid,
+                    email: '',
+                    displayName: 'Tài khoản Google',
+                  }
+                : null)
+            : null;
         // Preload the active owner's cached SQLite jobs immediately (~5ms) before Firebase Auth network check finishes
         const initialOwnerUid =
           userRef.current?.uid ??
-          (savedAuthMode === 'CLOUD' && lastUid ? lastUid : LOCAL_GUEST_UID);
+          (savedAuthMode === 'CLOUD' && offlineCloudUser
+            ? offlineCloudUser.uid
+            : LOCAL_GUEST_UID);
         const existing = await getAllJobs(initialOwnerUid);
         if (mounted) {
           setJobs(existing);
           setAuthModeState(savedAuthMode);
+          if (savedAuthMode === 'LOCAL') {
+            // Local mode never needs to wait for Firebase Auth network initialization
+            setIsFirebaseAuthChecked(true);
+          } else if (
+            savedAuthMode === 'CLOUD' &&
+            offlineCloudUser &&
+            !firebaseAuthResolvedRef.current
+          ) {
+            // Enter immediately using cached offline session; Firebase Auth will verify & sync in background
+            if (!userRef.current) {
+              setUser(offlineCloudUser);
+              setSyncState('offline');
+            }
+            setIsFirebaseAuthChecked(true);
+          }
           setIsLocalModeChecked(true);
         }
         // Pull global `app_content/motivational_quotes` in background without blocking boot
@@ -414,13 +522,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Subscribe to Firebase Auth state ONCE on mount & auto-sync ONLY when signed in
   useEffect(() => {
+    // Safety net: if Firebase Auth stalls offline on first launch, unblock UI after 1.5s
+    const authBootTimeout = setTimeout(() => {
+      setIsFirebaseAuthChecked(true);
+    }, 1500);
+
     const unsubscribe = subscribeAuthState((authUser) => {
+      clearTimeout(authBootTimeout);
+      firebaseAuthResolvedRef.current = true;
+      // Ignore stale pre-signout emissions if user already tapped Sign Out while offline
+      if (isSigningOutRef.current) {
+        if (!authUser) {
+          isSigningOutRef.current = false;
+        }
+        return;
+      }
       setUser(authUser);
       setCloudLocalModeFlag(!authUser);
       setIsFirebaseAuthChecked(true);
       if (authUser && authUser.uid && authUser.email) {
         setAuthModeState('CLOUD');
         void setAuthMode('CLOUD');
+        void saveCachedAuthUser(authUser);
 
         void (async () => {
           // Load this Gmail account's own isolated local records immediately
@@ -474,14 +597,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         setSyncState('idle');
         if (authModeRef.current === 'CLOUD') {
-          // Session expired/revoked: clear preloaded cloud jobs from RAM immediately
+          // Session expired/revoked: clear preloaded cloud jobs & cached session from RAM/storage
+          void saveCachedAuthUser(null);
           setJobs([]);
           setAuthModeState(null);
           void setAuthMode(null);
         }
       }
     });
-    return unsubscribe;
+    return () => {
+      clearTimeout(authBootTimeout);
+      unsubscribe();
+    };
   }, [runCloudSync, refreshJobs, showConfirm, showNotification]);
 
   // Auto-flush PENDING offline changes ONLY while authenticated (disabled in Local Mode)
@@ -613,6 +740,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (isDemoModeRef.current) return;
       const activeUid = userRef.current?.uid;
       if (!activeUid) return;
+      const verifiedSession = getAuthenticatedCloudSession();
+      if (!verifiedSession || verifiedSession.uid !== activeUid) {
+        setSyncState('offline');
+        return;
+      }
       setSyncState('syncing');
       void pushJobToCloud(activeUid, job).then((ok) => {
         if (ok) {
@@ -862,7 +994,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInGoogle = useCallback(async () => {
-    await signInWithGoogle();
+    isSigningOutRef.current = false;
+    const signedIn = await signInWithGoogle();
+    await saveCachedAuthUser(signedIn);
     setIsDemoMode(false);
     setDemoJobs([]);
     setAuthModeState('CLOUD');
@@ -879,6 +1013,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      isSigningOutRef.current = true;
       const activeUid = userRef.current?.uid;
       if (activeUid) {
         if (options?.syncBeforeSignOut) {
@@ -1041,6 +1176,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMonthlyGoal,
       todayIso,
       sessionQuote,
+      hasUpdateAvailable,
+      isUpdatingApp,
+      applyAppUpdate,
     }),
     [
       themeId,
@@ -1091,6 +1229,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMonthlyGoal,
       todayIso,
       sessionQuote,
+      hasUpdateAvailable,
+      isUpdatingApp,
+      applyAppUpdate,
     ]
   );
 

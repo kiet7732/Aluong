@@ -22,6 +22,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { JobHorizontalCard } from '../../components/JobHorizontalCard';
 import { EmptyState, SectionHeader } from '../../components/ui';
+import { UpdateHeaderButton } from '../../components/UpdateHeaderButton';
 import { useApp } from '../../context/AppContext';
 import {
   formatDateRangeShort,
@@ -142,8 +143,12 @@ export default function HomeScreen() {
       >
         {/* Top Greeting & Settings Control */}
         <View style={styles.headerRow}>
-          <View>
-            <Text style={[styles.greetingTitle, { color: theme.onSurface }]}>
+          <View style={styles.greetingWrap}>
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={[styles.greetingTitle, { color: theme.onSurface }]}
+            >
               {(() => {
                 if (isDemoMode) return 'Tài khoản Demo ✨';
                 const cleanName = user?.displayName?.trim() || '';
@@ -163,29 +168,32 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          <Pressable
-            accessibilityLabel="Cài đặt hệ thống"
-            onPress={openSettings}
-            style={({ pressed }) => [
-              styles.settingsBtn,
-              {
-                backgroundColor: theme.surfaceContainerLowest,
-                shadowColor: theme.onSurface,
-              },
-              pressed && { transform: [{ scale: 0.94 }] },
-            ]}
-          >
-            <Settings size={21} color={theme.onSurface} strokeWidth={2} />
-            <View
-              style={[
-                styles.settingsDot,
+          <View style={styles.headerActions}>
+            <UpdateHeaderButton size={44} />
+            <Pressable
+              accessibilityLabel="Cài đặt hệ thống"
+              onPress={openSettings}
+              style={({ pressed }) => [
+                styles.settingsBtn,
                 {
-                  backgroundColor: theme.primaryContainer,
-                  borderColor: theme.surfaceContainerLowest,
+                  backgroundColor: theme.surfaceContainerLowest,
+                  shadowColor: theme.onSurface,
                 },
+                pressed && { transform: [{ scale: 0.94 }] },
               ]}
-            />
-          </Pressable>
+            >
+              <Settings size={21} color={theme.onSurface} strokeWidth={2} />
+              <View
+                style={[
+                  styles.settingsDot,
+                  {
+                    backgroundColor: theme.primaryContainer,
+                    borderColor: theme.surfaceContainerLowest,
+                  },
+                ]}
+              />
+            </Pressable>
+          </View>
         </View>
 
         {/* Hero Salary Summary Card */}
@@ -481,7 +489,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     marginBottom: 16,
+  },
+  greetingWrap: {
+    flex: 1,
+    minWidth: 0,
   },
   greetingTitle: {
     fontSize: 22,
@@ -497,6 +510,11 @@ const styles = StyleSheet.create({
   dateText: {
     fontSize: 12.5,
     fontWeight: '500',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   settingsBtn: {
     width: 44,

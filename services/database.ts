@@ -14,7 +14,15 @@ const SALARY_MASKED_KEY = 'work_salary_masked_v1';
 const AMBIENT_EFFECTS_KEY = 'work_salary_ambient_effects_v1';
 const WEB_LAST_UID_KEY = 'work_salary_last_uid_v1';
 const AUTH_MODE_KEY = 'work_salary_auth_mode_v1';
+const CACHED_AUTH_USER_KEY = 'work_salary_cached_auth_user_v1';
 const MONTHLY_GOAL_KEY = 'work_salary_monthly_goal_v1';
+
+export interface StoredAuthUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+}
 const PREFS_UPDATED_AT_KEY = 'work_salary_prefs_updated_at_v1';
 export const DEFAULT_MONTHLY_GOAL = 6_000_000;
 
@@ -468,6 +476,60 @@ export async function setAuthMode(mode: StoredAuthMode): Promise<void> {
       await AsyncStorage.setItem(AUTH_MODE_KEY, mode);
     } else {
       await AsyncStorage.removeItem(AUTH_MODE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function getCachedAuthUser(): Promise<StoredAuthUser | null> {
+  try {
+    const raw =
+      Platform.OS === 'web'
+        ? typeof globalThis.localStorage !== 'undefined'
+          ? globalThis.localStorage.getItem(CACHED_AUTH_USER_KEY)
+          : null
+        : await AsyncStorage.getItem(CACHED_AUTH_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuthUser> | null;
+    if (!parsed || typeof parsed.uid !== 'string' || !parsed.uid.trim()) {
+      return null;
+    }
+    return {
+      uid: parsed.uid.trim(),
+      email: typeof parsed.email === 'string' ? parsed.email.trim() : '',
+      displayName:
+        typeof parsed.displayName === 'string' && parsed.displayName.trim()
+          ? parsed.displayName.trim()
+          : 'Người dùng Google',
+      photoURL:
+        typeof parsed.photoURL === 'string' && parsed.photoURL.trim()
+          ? parsed.photoURL.trim()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedAuthUser(
+  user: StoredAuthUser | null
+): Promise<void> {
+  try {
+    const serialized = user ? JSON.stringify(user) : null;
+    if (Platform.OS === 'web') {
+      if (typeof globalThis.localStorage === 'undefined') return;
+      if (serialized) {
+        globalThis.localStorage.setItem(CACHED_AUTH_USER_KEY, serialized);
+      } else {
+        globalThis.localStorage.removeItem(CACHED_AUTH_USER_KEY);
+      }
+      return;
+    }
+    if (serialized) {
+      await AsyncStorage.setItem(CACHED_AUTH_USER_KEY, serialized);
+    } else {
+      await AsyncStorage.removeItem(CACHED_AUTH_USER_KEY);
     }
   } catch {
     // Ignore storage errors
@@ -986,6 +1048,7 @@ export async function discardGuestJobs(): Promise<void> {
 
 export async function clearCachedPreferences(): Promise<void> {
   await setLastSyncedUid(null);
+  await saveCachedAuthUser(null);
   try {
     if (Platform.OS === 'web' && typeof globalThis.localStorage !== 'undefined') {
       globalThis.localStorage.removeItem(AMBIENT_EFFECTS_KEY);
