@@ -393,9 +393,11 @@ export async function syncAllWithCloud(
   const localMap = new Map<string, Job>(localJobs.map((j) => [j.id, j]));
 
   const cloudMap = new Map<string, Job>();
+  const cloudDocIds = new Set<string>();
   let decryptionFailedCount = 0;
 
   snapshot.forEach((docSnap) => {
+    cloudDocIds.add(docSnap.id);
     try {
       const raw = docSnap.data() as Partial<EncryptedCloudJobDoc>;
       const localMatch = localMap.get(docSnap.id);
@@ -480,8 +482,9 @@ export async function syncAllWithCloud(
             return;
           }
 
-          // Previously synced job was deleted from Firestore on another device -> remove locally
-          if (!cloudJob && localJob.syncStatus === 'SYNCED') {
+          // Previously synced job was truly deleted from Firestore on another device -> remove locally
+          // (Guard with `cloudDocIds` so a corrupted/undecryptable cloud doc never wipes a valid local copy)
+          if (!cloudJob && !cloudDocIds.has(id) && localJob.syncStatus === 'SYNCED') {
             await hardDeleteJob(id);
             pulledCount += 1;
             return;
